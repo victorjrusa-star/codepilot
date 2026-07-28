@@ -1,0 +1,155 @@
+import os
+import re
+from typing import Dict, Any, List, Optional
+import subprocess
+from git import Repo
+
+class PRAgent:
+    """
+    PR Agent creates git branches, commits changes with structured messages,
+    opens pull requests on GitHub, and detects merge conflicts.
+    """
+    def __init__(self, repo_path: str, github_token: Optional[str] = None):
+        self.repo_path = os.path.abspath(repo_path)
+        self.github_token = github_token or os.getenv("GITHUB_TOKEN")
+        self.repo = Repo(self.repo_path)
+
+    def create_branch(self, issue_number: str, issue_title: str) -> str:
+        """Create and checkout a new branch following codepilot naming convention."""
+        # Convert issue title to slug (kebab-case)
+        slug = re.sub(r"[^a-zA-Z0-9\s-]", "", issue_title).strip().lower()
+        slug = re.sub(r"[\s-]+", "-", slug)
+        branch_name = f"codepilot/issue-{issue_number}-{slug}"
+        
+        # Checkout branch, creating it if it doesn't exist
+        try:
+            self.repo.git.checkout("-b", branch_name)
+        except Exception:
+            # If already exists, just checkout
+            self.repo.git.checkout(branch_name)
+            
+        return branch_name
+
+    def commit_changes(self, issue_number: str, summary: str, changes: List[str], why: str) -> Tuple[bool, str]:
+        """
+        Commit all staged changes with a structured commit message.
+        """
+        # Format the commit message
+        bullets_changed = "\n".join([f"- {c}" for c in changes])
+        commit_msg = (
+            f"fix(#{issue_number}): {summary}\n\n"
+            f"{bullets_changed}\n"
+            f"- {why}\n\n"
+            f"Closes #{issue_number}"
+        )
+        
+        try:
+            # Stage all changes
+            self.repo.git.add(A=True)
+            # Commit
+            commit_result = self.repo.git.commit(m=commit_msg)
+            return True, commit_result
+        except Exception as e:
+            return False, f"Git commit failed: {str(e)}"
+
+    def check_for_conflicts(self, base_branch: str = "main") -> bool:
+        """Check if merging base_branch into the current branch results in a conflict."""
+        try:
+            # Fetch latest
+            self.repo.git.fetch()
+            # Try to dry-run merge or check merge-base
+            # A simple way to check conflicts is git merge-tree
+            current_branch = self.repo.active_branch.name
+            merge_base = self.repo.git.merge_base(base_branch, current_branch)
+            # If git merge-tree shows conflict output:
+            conflict_output = self.repo.git.merge_tree(merge_base, base_branch, current_branch)
+            if "conflict" in conflict_output.lower() or "changed in both" in conflict_output.lower():
+                return True
+        except Exception:
+            # If merge-tree fails or not supported, we assume safe or handle gracefully
+            pass
+        return False
+
+    def open_pull_request(self, 
+                          issue_number: str, 
+                          issue_title: str, 
+                          body_summary: str,
+                          approach: str,
+                          files_changed: List[str],
+                          test_results: str,
+                          reporter: Optional[str] = None) -> Tuple[bool, str]:
+        """
+        Create a pull request using GitHub API via requests.
+        """
+        if not self.github_token:
+            return False, "GitHub Token is missing. Cannot open PR."
+
+        # Get repository origin URL to parse owner/repo
+        try:
+            origin_url = self.repo.remotes.origin.url
+            # Parse owner/repo from URL
+            # e.g., git@github.com:owner/repo.git or https://github.com/owner/repo.git
+            match = re.search(r"github\.com[:/]([^/]+)/([^.]+)", origin_url)
+            if not match:
+                # Try fallback to environment variable
+                repo_env = os.getenv("GITHUB_REPOSITORY")
+                if not repo_env:
+                    return False, "Could not determine GitHub owner/repo from origin URL or env."
+                owner, repo_name = repo_env.split("/")
+            else:
+                owner, repo_name = match.group(1), match.group(2)
+        except Exception as e:
+            repo_env = os.getenv("GITHUB_REPOSITORY")
+            if not repo_env:
+                return False, f"Failed to get git repository origin: {str(e)}"
+            owner, repo_name = repo_env.split("/")
+
+        # Format PR Title and Body
+        pr_title = f"[CodePilot] {issue_title}"
+        pr_body = (
+            f"## Description\n{body_summary}\n\n"
+            f"## Implementation Approach\n{approach}\n\n"
+            f"## Files Changed\n" + "\n".join([f"- `{f}`" for f in files_changed]) + "\n\n"
+            f"## Test Results\n```\n{test_results}\n```\n\n"
+            f"Closes #{issue_number}\n\n"
+            f"_Generated by CodePilot Agent_"
+        )
+
+        import requests
+        headers = {
+            "Authorization": f"token {self.github_token}",
+            "Accept": "application/vnd.github.v3+json"
+        }
+        
+        current_branch = self.repo.active_branch.name
+        
+        # 1. Create PR
+        url = f"https://api.github.com/repos/{owner}/{repo_name}/pulls"
+        data = {
+            "title": pr_title,
+            "body": pr_body,
+            "head": current_branch,
+            "base": "main"  # Or default branch
+        }
+        
+        try:
+            response = requests.post(url, json=data, headers=headers)
+            if response.status_code != 201:
+                return False, f"GitHub PR creation failed (status {response.status_code}): {response.text}"
+            
+            pr_data = response.json()
+            pr_number = pr_data["number"]
+            pr_url = pr_data["html_url"]
+            
+            # 2. Add labels: codepilot-generated, needs-review
+            labels_url = f"https://api.github.com/repos/{owner}/{repo_name}/issues/{pr_number}/labels"
+            requests.post(labels_url, json={"labels": ["codepilot-generated", "needs-review"]}, headers=headers)
+            
+            # 3. Request review from original reporter
+            if reporter:
+                reviewers_url = f"https://api.github.com/repos/{owner}/{repo_name}/pulls/{pr_number}/requested_reviewers"
+                requests.post(reviewers_url, json={"reviewers": [reporter]}, headers=headers)
+                
+            return True, pr_url
+        except Exception as e:
+            return False, f"Failed to connect to GitHub API: {str(e)}"
