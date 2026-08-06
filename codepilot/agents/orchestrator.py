@@ -51,6 +51,8 @@ class Orchestrator:
         
         # Load keys & configurations
         self.github_token = os.getenv("GITHUB_TOKEN")
+        if self.github_token == "your_github_personal_access_token_here" or not self.github_token:
+            self.github_token = None
         self.github_repo = os.getenv("GITHUB_REPOSITORY", "test-owner/test-repo")
         self.model_name = os.getenv("LLM_MODEL", "gemini-1.5-pro")
         
@@ -79,15 +81,21 @@ class Orchestrator:
     def init_agents(self):
         """Initialize the root deepagent Orchestrator with subagents."""
         # Check LLM key to init model
-        # We try to initialize LangChain model based on env keys
+        # Filter out default placeholder values
+        gemini_key = os.getenv("GEMINI_API_KEY")
+        openai_key = os.getenv("OPENAI_API_KEY")
+        if gemini_key == "your_gemini_api_key_here" or not gemini_key:
+            gemini_key = None
+        if openai_key == "your_openai_api_key_here" or not openai_key:
+            openai_key = None
+
         try:
-            if os.getenv("GEMINI_API_KEY"):
+            if gemini_key:
                 from langchain_google_genai import ChatGoogleGenerativeAI
-                # binding only to localhost/127.0.0.1 for safety if needed
-                self.model = ChatGoogleGenerativeAI(model="gemini-1.5-flash", temperature=0)
-            elif os.getenv("OPENAI_API_KEY"):
+                self.model = ChatGoogleGenerativeAI(model="gemini-1.5-flash", google_api_key=gemini_key, temperature=0)
+            elif openai_key:
                 from langchain_openai import ChatOpenAI
-                self.model = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+                self.model = ChatOpenAI(model="gpt-4o-mini", api_key=openai_key, temperature=0)
             else:
                 # Mock LLM for offline/demo/testing runs
                 from langchain_community.chat_models import FakeListChatModel

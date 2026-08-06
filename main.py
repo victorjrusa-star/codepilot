@@ -243,9 +243,15 @@ class CodePilotApp(App):
     def append_log(self, message: str) -> None:
         """Appends logs safely from background thread or main thread."""
         def safe_append():
-            logs_view = self.query_one("#logs_view", RichLog)
-            logs_view.write(f"[{time.strftime('%H:%M:%S')}] {message}")
-        self.call_from_thread(safe_append)
+            try:
+                logs_view = self.query_one("#logs_view", RichLog)
+                logs_view.write(f"[{time.strftime('%H:%M:%S')}] {message}")
+            except Exception:
+                pass
+        try:
+            self.call_from_thread(safe_append)
+        except RuntimeError:
+            print(message)
 
     def update_state(self, state: str) -> None:
         """Updates active task panel with state machine updates."""

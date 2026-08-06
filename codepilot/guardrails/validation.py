@@ -36,8 +36,8 @@ def validate_command(cmd: str, sandbox_dir: str) -> Tuple[bool, str]:
     if not safe_sandbox.endswith(os.path.sep):
         safe_sandbox += os.path.sep
 
-    # Regex to find absolute paths in the command
-    paths = re.findall(r'/[^\s]+', cmd)
+    # Regex to find absolute paths in the command (starts with / and preceded by space/quotes/start of string)
+    paths = re.findall(r'(?:\s|^|[\'"])(/[^\s\'"]*)', cmd)
     for path in paths:
         try:
             resolved_path = os.path.abspath(path)

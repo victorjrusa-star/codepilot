@@ -13,6 +13,11 @@ class TestGuardrails(unittest.TestCase):
         self.assertTrue(is_safe)
         self.assertEqual(err, "")
 
+        # Test command with safe relative path containing slash
+        is_safe, err = validate_command("python3 utils/math_utils.py", self.sandbox_dir)
+        self.assertTrue(is_safe)
+        self.assertEqual(err, "")
+
     def test_unsafe_command_blacklisted(self):
         # Test blocking dangerous commands
         is_safe, err = validate_command("rm -rf /", self.sandbox_dir)
@@ -30,6 +35,11 @@ class TestGuardrails(unittest.TestCase):
     def test_unsafe_command_path_breakout(self):
         # Test path targeting outside sandbox directory
         is_safe, err = validate_command("cat /Users/lioliron/.ssh/id_rsa", self.sandbox_dir)
+        self.assertFalse(is_safe)
+        self.assertIn("path outside sandbox", err)
+
+        # Test root path breakout
+        is_safe, err = validate_command("ls /", self.sandbox_dir)
         self.assertFalse(is_safe)
         self.assertIn("path outside sandbox", err)
 
